@@ -29,7 +29,7 @@ float toneFreq            = 200.0f;
 double recordAudio        = 1;
 double recordDuration     = 20.0;
 
-bool fullspectrum = false; 
+bool fullspectrum = true;    // true / false
 
 // onset detector
 OnsetDetectorParams detectorParams;
@@ -470,36 +470,13 @@ void render(BelaContext* context, void* /*userData*/)
         bool onset = detector.processSample(micL);
         double onset_time = static_cast<double>(totalFrames + n) / context->audioSampleRate;
         
-		if (onset && refractoryCounter <= 0)
+		if (onset)
         {
-            const double timeSinceOnsetSeconds = static_cast<double>(timeSinceLastOnset) / context->audioSampleRate;
-
-            rt_printf("Onset Detected at %.4f s | " 
-					  "threshold: %.4f | "
-					  "time since last onset: %.4f s\n",
-					  onset_time,
-					  detector.getThreshold(0),
-					  timeSinceOnsetSeconds
-					 );
-
-			// digital output activation
-            activationCounter = activationDurSamples;
-            digitalWrite(context, n, digitalPin, HIGH);
-
-            ++onset_index;
-
 			// set feature extraction flag
 		    pendingEvent.onset_index = onset_index;
 		    pendingEvent.onset_time  = onset_time;
 		    featurePending = true;
 		    featureDelayCounter = featureDelaySamples;
-		
-		    refractoryCounter = refractoryPeriodSamples;
-		    timeSinceLastOnset = 0;
-
-            // refractory period
-            refractoryCounter = refractoryPeriodSamples;
-            timeSinceLastOnset = 0;
         }
 
 		// check feature calculation flag
@@ -508,15 +485,27 @@ void render(BelaContext* context, void* /*userData*/)
 		    if (--featureDelayCounter <= 0)
 		    {
 		        featurePending = false;
-				OnsetEvent event;
 		
 		        getFeatureWindow();
 		        const float rms = features.computeRMS(featureWindow);
 		        const bool fftOK = features.computeFFT(featureWindow);
 		        float dominantFrequency = 0.0f;
-		        if (fftOK)
+
+				if (fftOK)
+		        {
+		            dominantFrequency = features.computeDominantFrequency();
+		        }
+				
+				bool validFrequency = fftOK && dominantFrequency >= 70.0f;
+				
+		        if (validFrequency)
 				{
-					dominantFrequency = features.computeDominantFrequency();
+					OnsetEvent event;
+
+					event.onset_index = pendingEvent.onset_index;
+			        event.onset_time  = pendingEvent.onset_time;
+			        event.rms = rms;
+			        event.dominantFrequency = dominantFrequency;
 
 					// if fullspectrum is true
 					if(fullspectrum)
@@ -526,20 +515,34 @@ void render(BelaContext* context, void* /*userData*/)
 								event.magnitudes[bin] = features.getMagnitude(bin);				
 							}
 					}
+
+			        onsetBuffer.push_back(event);
+			        if (onsetBuffer.size() > MAX_ONSET_EVENTS)
+			            onsetBuffer.erase(onsetBuffer.begin());
+	
+					const double timeSinceOnsetSeconds = static_cast<double>(timeSinceLastOnset) / context->audioSampleRate;
+	
+		            rt_printf("Onset Detected at %.4f s | " 
+							  "threshold: %.4f | "
+							  "time since last onset: %.4f s\n",
+							  onset_time,
+							  detector.getThreshold(0),
+							  timeSinceOnsetSeconds
+							 );
+		
+					// digital output activation
+		            activationCounter = activationDurSamples;
+		            digitalWrite(context, n, digitalPin, HIGH);
+		            ++onset_index;
+	
+					// refractory period
+				    refractoryCounter = refractoryPeriodSamples;
+				    timeSinceLastOnset = 0;
 					
-				}
-		            
-		        event.onset_index = pendingEvent.onset_index;
-		        event.onset_time  = pendingEvent.onset_time;
-		        event.rms = rms;
-		        event.dominantFrequency = dominantFrequency;
-		        onsetBuffer.push_back(event);
-		        if (onsetBuffer.size() > MAX_ONSET_EVENTS)
-		            onsetBuffer.erase(onsetBuffer.begin());
-		    }
+			    }
+			}
 		}
-
-
+		
         // refractory and timing counters
         if (refractoryCounter > 0) --refractoryCounter;
         ++timeSinceLastOnset;
